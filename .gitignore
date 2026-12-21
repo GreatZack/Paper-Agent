@@ -80,6 +80,11 @@ vite.svg
 tmp/
 temp/
 
+# CI metrics local scratch (CI 内生成，本地自测产物不提交)
+ci-metrics.json
+compare-report.md
+changed-files.txt
+
 # config
 model.json
 

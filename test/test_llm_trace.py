@@ -238,19 +238,30 @@ class LLMTraceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["tokens"], {"input_tokens": 4, "output_tokens": 2})
         self.assertEqual(event["node_key"], "analyse")
 
-    async def test_embedding_call_is_not_instrumented(self):
-        # 中文注释：向量化属后期开发，V2 明确不埋 _run_embedding_call。
+    async def test_embedding_call_is_instrumented_usage_only(self):
+        # 中文注释：P1 token 成本治理要求 run 级汇总覆盖向量化用量，因此把 V2 时期
+        # "不埋 embedding"的旧契约升级为"只记 usage 与元信息，绝不记向量本体"。
         provider = _make_openai_provider(ScriptedOpenAIClient([]))
         collector = _Collector()
 
         async def _once():
-            return EmbeddingResponse(embeddings=[[0.1]], model="emb", finish_reason="stop")
+            return EmbeddingResponse(
+                embeddings=[[0.1]],
+                model="emb",
+                usage={"prompt_tokens": 7, "total_tokens": 7},
+                finish_reason="stop",
+            )
 
         with bind_trace_context(collector.emit):
             result = await provider._run_embedding_call("embed", _once)
 
         self.assertTrue(result.ok)
-        self.assertEqual(collector.events, [])
+        self.assertEqual(len(collector.events), 1)
+        event = collector.events[0]
+        self.assertEqual(event["type"], "llm_call")
+        self.assertEqual(event["payload"]["call_kind"], "embedding")
+        self.assertNotIn("embeddings", event["payload"])
+        self.assertEqual(event["tokens"], {"input_tokens": 7, "output_tokens": 0})
 
     async def test_each_call_gets_a_unique_event_id(self):
         provider = _make_openai_provider(ScriptedOpenAIClient([_openai_response(), _openai_response()]))

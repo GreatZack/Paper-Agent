@@ -16,6 +16,7 @@ from src.graph.runtime_resources import RuntimeConcurrencyLimits, WorkflowRuntim
 from src.llm.config import CheckpointSettings, SystemConfig
 from src.models.sessions import utc_now
 from src.repositories.sessions.base import SessionRepository
+from src.services.run_metrics import record_run_metrics
 from src.services.sessions import AssistantMessageBuffer, MessageHandler, SessionError, invoke_message_handler_async
 from src.utils import get_logger, logging_context
 from src.utils.readable_id import create_readable_id
@@ -725,6 +726,7 @@ class SessionRunService:
         self._mark_checkpoint_finished(thread_id, "completed")
         self.purge_expired_checkpoints()
         self.repo.set_run_started_at(session_key, None)
+        self._record_run_metrics(session_key, run_id, turn_id, "completed")
         self.broker.close_run_nowait(run_id)
 
     def _finalize_cancelled(
@@ -759,6 +761,7 @@ class SessionRunService:
         self._mark_checkpoint_finished(thread_id, "cancelled")
         self.purge_expired_checkpoints()
         self.repo.set_run_started_at(session_key, None)
+        self._record_run_metrics(session_key, run_id, turn_id, "cancelled")
         self.broker.close_run_nowait(run_id)
 
     def _finalize_failure(
@@ -809,7 +812,33 @@ class SessionRunService:
         self._mark_checkpoint_finished(thread_id, "failed")
         self.purge_expired_checkpoints()
         self.repo.set_run_started_at(session_key, None)
+        self._record_run_metrics(session_key, run_id, turn_id, "failed")
         self.broker.close_run_nowait(run_id)
+
+    def _record_run_metrics(self, session_key: str, run_id: str, turn_id: str, status: str) -> None:
+        """run 收尾时把 token/latency 记入本地指标账本；记账失败只告警，绝不影响收口。
+
+        中文注释：started_at 取自 broker 里 open_run 登记的启动时间（与持久化的
+        run_started_at 同源），因此即使上面已清掉会话上的运行标记也能拿到。
+        """
+
+        try:
+            state = self.broker.get_run(run_id)
+            started_at = state.created_at if state is not None else None
+            record_run_metrics(
+                self.repo,
+                session_key=session_key,
+                run_id=run_id,
+                turn_id=turn_id,
+                status=status,
+                started_at=started_at,
+            )
+        except Exception:
+            logger.warning(
+                "run 指标记账失败（不影响运行）",
+                extra={"session_key": session_key, "run_id": run_id, "status": status},
+                exc_info=True,
+            )
 
     def _mark_checkpoint_finished(self, thread_id: str | None, status: str) -> None:
         """收尾时更新 checkpoint 账本；记账失败只告警，不能影响 run 状态收口。"""
@@ -947,4 +976,3 @@ def encode_sse(event: JsonObject) -> str:
     lines.append(f"event: {event_name}")
     lines.append(f"data: {payload}")
     return "\n".join(lines) + "\n\n"
-

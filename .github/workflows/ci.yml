@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Unit tests (live skipped by default) + correctness metrics
+        run: uv run python scripts/ci_unittest_metrics.py --out ci-metrics.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-metrics
+          path: ci-metrics.json
+
+  front-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: front
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: front/package-lock.json
+      - name: Install front dependencies
+        run: npm ci
+      - name: Type check + build
+        run: npm run build
+
+  metrics-compare:
+    needs: [backend-test, front-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-metrics
+      - name: Collect changed files
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --name-only "origin/${{ github.base_ref }}...HEAD" > changed-files.txt || true
+          else
+            git diff --name-only HEAD~1 HEAD > changed-files.txt || true
+          fi
+      - name: Three-metric cross-version compare (hard gate unittest / soft gate cost & latency)
+        run: >
+          uv run python scripts/compare.py
+          --ci-metrics ci-metrics.json
+          --baseline baseline.json
+          --runs-dir metrics/runs
+          --changed-files changed-files.txt
+          --report compare-report.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compare-report
+          path: compare-report.md
+      - name: Post compare report as PR comment
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- paper-agent-metrics-compare -->';
+            const body = fs.readFileSync('compare-report.md', 'utf8');
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number, per_page: 100,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+  update-baseline:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend-test, front-build, metrics-compare]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-metrics
+      - name: Refresh baseline.json from this run
+        run: >
+          uv run python scripts/compare.py
+          --ci-metrics ci-metrics.json
+          --baseline baseline.json
+          --runs-dir metrics/runs
+          --update-baseline
+      - name: Commit baseline back to main ([skip ci] avoids loops)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add baseline.json
+          if git diff --cached --quiet; then
+            echo "baseline unchanged, skip commit"
+          else
+            git commit -m "chore(ci): update metrics baseline [skip ci]"
+            git push
+          fi
