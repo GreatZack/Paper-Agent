@@ -47,6 +47,49 @@ jobs:
       - name: Type check + build
         run: npm run build
 
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build smoke images (GHA cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: |
+            ghcr.io/greatzack/paper-agent:smoke-a
+            ghcr.io/greatzack/paper-agent:smoke-b
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+            GIT_BRANCH=${{ github.head_ref || github.ref_name }}
+            APP_VERSION=0.1.0
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Prepare writable mounts (CI disposable env)
+        run: |
+          mkdir -p data
+          chmod -R 777 data config
+      - name: Deploy smoke-a then smoke-b
+        run: |
+          bash scripts/deploy.sh smoke-a
+          bash scripts/deploy.sh smoke-b
+      - name: Manual rollback demo
+        run: |
+          bash scripts/rollback.sh smoke-a
+          test "$(cat .current_tag)" = "smoke-a"
+      - name: Auto-rollback demo (broken image must fail health and roll back)
+        run: |
+          if COMPOSE_FILE_ARGS="-f compose.yaml -f compose.smoke-broken.yml" bash scripts/deploy.sh smoke-b; then
+            echo "broken deploy unexpectedly healthy" >&2
+            exit 1
+          fi
+          test "$(cat .current_tag)" = "smoke-a"
+          curl -fsS http://127.0.0.1:8000/healthz
+      - name: Cleanup
+        if: always()
+        run: docker compose -f compose.yaml down -v || true
+
   metrics-compare:
     needs: [backend-test, front-build]
     runs-on: ubuntu-latest

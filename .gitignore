@@ -85,6 +85,10 @@ ci-metrics.json
 compare-report.md
 changed-files.txt
 
+# deploy/rollback tag ledger (部署现场账本，不提交)
+.current_tag
+.previous_tag
+
 # config
 model.json
 
@@ -97,4 +101,3 @@ data/*
 .claude/*
 .impeccable/*
 logs/*
-
