@@ -309,10 +309,26 @@ def update_baseline(
         "run": run_section,
         "thresholds": {**DEFAULT_THRESHOLDS, **(old.get("thresholds") or {})},
     }
+    if run_section is None and old.get("run_note"):
+        new_baseline["run_note"] = old["run_note"]
+    # 中文注释：防循环——只有实质内容（用例计数/真实 run 成绩/阈值）变化才写盘；
+    # 仅 updated_at/commit/耗时这类易变字段不同则保持原文件，bot 不会开无意义 PR。
+    if old and _semantic_view(old) == _semantic_view(new_baseline):
+        return old
     path = Path(baseline_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(new_baseline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return new_baseline
+
+
+def _semantic_view(baseline: JsonObject) -> JsonObject:
+    """剥掉易变字段后的基线视图，用于判断"是否值得开一次 baseline PR"。"""
+
+    view = {key: value for key, value in baseline.items() if key not in ("updated_at", "commit", "branch")}
+    unittest_view = dict(view.get("unittest") or {})
+    unittest_view.pop("duration_s", None)
+    view["unittest"] = unittest_view
+    return view
 
 
 def main() -> int:

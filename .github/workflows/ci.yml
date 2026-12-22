@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: front/package-lock.json
       - name: Install front dependencies
@@ -110,6 +110,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -127,14 +128,25 @@ jobs:
           --baseline baseline.json
           --runs-dir metrics/runs
           --update-baseline
-      - name: Commit baseline back to main ([skip ci] avoids loops)
+      # 中文注释：bot 不走后门——用仓库级细粒度令牌开 PR，让 baseline 变更
+      # 和人类 PR 一样过 required checks，绿后 auto-merge。GITHUB_TOKEN 建的 PR
+      # 不触发 CI（GitHub 防递归），所以开 PR 必须用 BASELINE_BOT_TOKEN。
+      - name: Open baseline PR (same gate as humans; auto-merge on green)
+        env:
+          GH_TOKEN: ${{ secrets.BASELINE_BOT_TOKEN }}
         run: |
+          if git diff --quiet -- baseline.json; then
+            echo "baseline unchanged (no meaningful delta), skip PR"
+            exit 0
+          fi
+          BRANCH="chore/baseline-${GITHUB_SHA:0:8}-${GITHUB_RUN_ID}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
           git add baseline.json
-          if git diff --cached --quiet; then
-            echo "baseline unchanged, skip commit"
-          else
-            git commit -m "chore(ci): update metrics baseline [skip ci]"
-            git push
-          fi
+          git commit -m "chore(ci): update metrics baseline"
+          git push origin "$BRANCH"
+          PR_URL=$(gh pr create --base main --head "$BRANCH" \
+            --title "chore(ci): update metrics baseline" \
+            --body "Automated baseline refresh after a green merge. This PR passes the same required checks as human PRs; auto-merge enabled.")
+          gh pr merge "$PR_URL" --auto --merge
