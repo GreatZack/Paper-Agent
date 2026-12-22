@@ -173,6 +173,33 @@ class UpdateBaselineTest(unittest.TestCase):
             new = compare.update_baseline(baseline_path, _ci_metrics(), Path(tmp) / "empty-runs")
             self.assertEqual(new["run"], old_run)
 
+    def test_update_skips_when_only_volatile_fields_differ(self):
+        """防循环：仅 commit/耗时/更新时间变化时不写盘、不开 PR。"""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline_path = Path(tmp) / "baseline.json"
+            old = _baseline()
+            old["updated_at"] = "2026-01-01T00:00:00+00:00"
+            old["commit"] = "oldcommit"
+            old["unittest"]["duration_s"] = 40.0
+            baseline_path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+            before = baseline_path.read_text(encoding="utf-8")
+            metrics = _ci_metrics()
+            metrics["commit"] = "newcommit"
+            metrics["duration_s"] = 13.1
+            returned = compare.update_baseline(baseline_path, metrics, Path(tmp) / "empty-runs")
+            self.assertEqual(baseline_path.read_text(encoding="utf-8"), before)
+            self.assertEqual(returned["commit"], "oldcommit")
+
+    def test_update_writes_when_counts_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline_path = Path(tmp) / "baseline.json"
+            baseline_path.write_text(json.dumps(_baseline(), ensure_ascii=False), encoding="utf-8")
+            metrics = _ci_metrics(tests_run=260)
+            compare.update_baseline(baseline_path, metrics, Path(tmp) / "empty-runs")
+            saved = json.loads(baseline_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["unittest"]["tests_run"], 260)
+
 
 if __name__ == "__main__":
     unittest.main()
