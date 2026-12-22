@@ -1,0 +1,108 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-push:
+    # 中文注释：只在 CI 于 main 全绿后自动触发，或手动触发；PR 不部署。
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 中文注释：workflow_run 默认 checkout 默认分支，必须 pin 触发 sha，
+          # 否则构建的不是刚绿的那份代码（经典坑）。
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute short sha
+        id: meta
+        run: echo "sha=$(git rev-parse --short=8 HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build and push to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/greatzack/paper-agent:sha-${{ steps.meta.outputs.sha }}
+            ghcr.io/greatzack/paper-agent:latest
+          build-args: |
+            GIT_COMMIT=${{ github.event.workflow_run.head_sha || github.sha }}
+            GIT_BRANCH=main
+            APP_VERSION=0.1.0
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Make package public (fallback: manual toggle in UI)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --method PATCH /user/packages/container/paper-agent/visibility \
+            -f visibility=public || true
+
+  retention:
+    needs: build-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep last 10 sha tags and all release tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --paginate /user/packages/container/paper-agent/versions > versions.json
+          python3 - <<'PY'
+          import json, subprocess
+          versions = json.load(open("versions.json"))
+          sha_only, untagged = [], []
+          for v in versions:
+              tags = v.get("metadata", {}).get("container", {}).get("tags", [])
+              if any(t.startswith("release-") or t == "latest" for t in tags):
+                  continue
+              if tags and all(t.startswith("sha-") for t in tags):
+                  sha_only.append(v["id"])
+              else:
+                  untagged.append(v["id"])
+          # API 返回按新到旧排序：sha 只留最近 10 个，其余与无 tag 的一起删。
+          for vid in sha_only[10:] + untagged:
+              subprocess.run(
+                  ["gh", "api", "--method", "DELETE",
+                   f"/user/packages/container/paper-agent/versions/{vid}"],
+                  check=False,
+              )
+          print(f"retention: kept {min(len(sha_only), 10)} sha + releases, deleted {len(sha_only[10:]) + len(untagged)}")
+          PY
+
+  deploy-ssh:
+    needs: build-push
+    # 中文注释：服务器就绪后把 repo variable DEPLOY_ENABLED 设 true 并配 secrets；
+    # 现在自动跳过（P3 接真服务器）。
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy on lab server via ssh
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            cd /opt/paper-agent
+            git fetch origin main
+            git reset --hard origin/main
+            bash scripts/deploy.sh sha-${{ needs.build-push.outputs.sha }}

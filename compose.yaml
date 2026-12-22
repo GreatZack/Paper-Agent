@@ -1,0 +1,20 @@
+# 单服务编排：镜像版本由 TAG 切换（回滚的抓手），数据与配置靠 volume。
+# 中文注释：./config 挂载会覆盖镜像内 system.yaml——服务器上可直接改配置；
+# model.json 只存在于 volume，从不进镜像。
+services:
+  paper-agent:
+    image: ghcr.io/greatzack/paper-agent:${TAG:-latest}
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+    environment:
+      PORT: "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped

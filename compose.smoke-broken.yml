@@ -1,0 +1,5 @@
+# 冒烟专用覆盖：把启动命令改成"只睡不起服务"，制造健康检查失败，
+# 用于验证 deploy.sh 的自动回滚。真实部署严禁使用本文件。
+services:
+  paper-agent:
+    command: ["python", "-c", "import time; time.sleep(3600)"]

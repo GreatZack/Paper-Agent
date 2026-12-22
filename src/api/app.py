@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -160,6 +161,20 @@ def create_app(
         """把请求体格式错误转换成 400 响应。"""
 
         return JSONResponse(status_code=400, content={"error": {"message": str(exc), "status": 400}})
+
+    @app.get("/healthz", include_in_schema=False)
+    async def healthz() -> JsonObject:
+        """存活探针：供容器 HEALTHCHECK、部署健康检查与回滚判定使用。
+
+        中文注释：必须注册在 SPA 兜底路由之前，否则会被兜底吞成 index.html。
+        只报存活与版本身份，不做深度检查，避免误报拖垮部署判定。
+        """
+
+        return {
+            "status": "ok",
+            "version": os.environ.get("PAPER_AGENT_VERSION", "unknown"),
+            "commit": os.environ.get("PAPER_AGENT_GIT_COMMIT", "unknown"),
+        }
 
     @app.get("/webui/bootstrap")
     async def bootstrap() -> JsonObject:
