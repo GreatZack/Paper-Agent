@@ -1,20 +1,20 @@
 {
-  "updated_at": "2026-12-21T08:12:59.311749+00:00",
+  "updated_at": "2026-12-22T07:14:43.285469+00:00",
   "branch": "main",
-  "commit": "faddd5e8d0904e52c590b71f59f77c96d380f1bd",
+  "commit": "49f86fe169a3a50fc756029ff014cc964f2be831",
   "version": "0.1.0",
   "unittest": {
-    "tests_run": 251,
-    "passed": 247,
+    "tests_run": 253,
+    "passed": 249,
     "failed": 0,
     "errors": 0,
     "skipped": 4,
-    "duration_s": 36.536
+    "duration_s": 7.938
   },
   "run": null,
-  "run_note": "待首次真实 run（标准任务，主题见 metrics/standard_task.json）；导出成绩单后由 update-baseline 自动填充",
   "thresholds": {
     "token_increase_pct": 20,
     "latency_increase_pct": 25
-  }
+  },
+  "run_note": "待首次真实 run（标准任务，主题见 metrics/standard_task.json）；导出成绩单后由 update-baseline 自动填充"
 }
