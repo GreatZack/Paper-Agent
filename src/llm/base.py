@@ -525,6 +525,7 @@ class LLMProvider(ABC):
 
         last = EmbeddingResponse(finish_reason="error", error_kind="unknown", error_should_retry=True)
         started_at = time.perf_counter()
+        started_wall = utc_now()
         attempts = 0
         async with self._semaphore:
             for attempt in range(self.max_retries):
@@ -539,10 +540,52 @@ class LLMProvider(ABC):
                     last = self._embedding_error_response(exc)
                 if last.ok or not self._should_retry(last) or attempt == self.max_retries - 1:
                     self._log_call_result(operation, last, attempts, started_at)
+                    self._emit_embedding_call_trace(operation, last, attempts, started_at, started_wall)
                     return last
                 await asyncio.sleep(self._retry_delay(attempts))
         self._log_call_result(operation, last, attempts, started_at)
+        self._emit_embedding_call_trace(operation, last, attempts, started_at, started_wall)
         return last
+
+    def _emit_embedding_call_trace(
+        self,
+        operation: str,
+        response: EmbeddingResponse,
+        attempts: int,
+        started_perf: float,
+        started_wall: str,
+    ) -> None:
+        """把 embedding 调用也记入 trace 账本（llm_call 事件），run 级 token 汇总不漏向量化成本。
+
+        中文注释：与 chat 埋点同一铁律——没有绑定上下文时静默跳过，构造异常只记警告，
+        绝不影响调用结果；不记录向量本体，只记 usage 与元信息。
+        """
+
+        if current_trace_context() is None:
+            return
+        try:
+            duration_ms = int((time.perf_counter() - started_perf) * 1000)
+            ok = response.ok
+            error = None
+            if not ok:
+                error = {"kind": response.error_kind, "status_code": response.error_status_code}
+            emit_trace_event(
+                "llm_call",
+                status="completed" if ok else "failed",
+                started_at=started_wall,
+                duration_ms=duration_ms,
+                tokens=normalize_token_usage(response.usage),
+                error=error,
+                payload={
+                    "operation": operation,
+                    "call_kind": "embedding",
+                    "model": self.model,
+                    "attempts": attempts,
+                },
+                content=f"向量调用 {self.model} · {operation} · {duration_ms}ms",
+            )
+        except Exception:
+            logger.warning("embedding trace 事件构造失败（不影响运行）", exc_info=True)
 
     def _retry_delay(self, attempt: int) -> float:
         """按固定公式计算第几次重试前的等待时间，返回值单位为秒。"""
