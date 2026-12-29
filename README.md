@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/readme/brand-mark.svg" width="72" height="72" alt="Paper Agent" />
+<!-- <img src="assets/readme/brand-mark.svg" width="72" height="72" alt="Paper Agent" /> -->
 
 <h1>Paper-Agent</h1>
 
